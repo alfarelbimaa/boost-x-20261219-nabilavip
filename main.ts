@@ -1,106 +1,118 @@
-// Boost X 2026-12-19 entry, account @nabilavip.
+// Boost X, 2026-12-19 edition, entered from @nabilavip.
 //
-// The entry is the set of quote posts listed in POSTS.json. Each one
-// answers a different @makefunai pool post and the pool post itself
-// was liked from the same account before hand-in. This program is the
-// guard on that list: it reads POSTS.json, accepts only canonical X
-// status addresses belonging to @nabilavip, refuses duplicates and
-// counts outside 1-4, then copies the file unchanged into the output
-// directory so the handed-in list can never drift from the repository.
+// What is actually being entered is a short list: the four quote posts
+// named in POSTS.json. Every one of them answers a different post from
+// the @makefunai pool, and each pool post was liked from this same X
+// account ahead of hand-in.
 //
-// No clock, no network, no randomness: the same repository always
-// produces the same bytes, which is exactly what a re-run should show.
+// This file is the lock on that list. It opens POSTS.json, checks the
+// shape of the data and of every address in it, and then mirrors the
+// file into the output directory exactly as it found it, byte for
+// byte. Nothing here talks to the network, reads a clock, or rolls
+// dice, so running it twice over the same repository prints the same
+// lines and leaves the same bytes behind. That sameness is the point:
+// the list that gets graded cannot quietly drift away from the list
+// that sits in the repository.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const ACCOUNT = "nabilavip";
+const HANDLE = "nabilavip";
 const EDITION = "20261219";
-const MIN_POSTS = 1;
-const MAX_POSTS = 4;
+const FEWEST = 1;
+const MOST = 4;
 
-// Canonical form only: https://x.com/<handle>/status/<digits>.
-// Alternate hosts, query strings and fragments are refused here even
-// though a reader might tolerate them; the list we hand in should be
-// exactly the addresses X itself displays.
-const STATUS_LINK = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([0-9]+)$/;
+// One accepted shape and no other: an https address on x.com, the
+// account handle, the word status, then the numeric id. Query strings,
+// fragments, and look-alike hosts are turned away on purpose. The
+// addresses handed in should be the plain ones X itself shows in the
+// browser bar, not decorated variants of them.
+const ADDRESS = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([0-9]+)$/;
 
-type PostRef = {
-  url: string;
+interface PostAddress {
+  address: string;
   handle: string;
-  statusId: string;
-};
-
-function fail(message: string): never {
-  throw new Error(`boost-x ${EDITION}: ${message}`);
+  id: string;
 }
 
-function parsePostList(raw: string): PostRef[] {
-  let data: unknown;
+function refuse(reason: string): never {
+  throw new Error(`boost-x ${EDITION}: ${reason}`);
+}
+
+function readPostList(text: string): PostAddress[] {
+  let parsed: unknown;
   try {
-    data = JSON.parse(raw);
+    parsed = JSON.parse(text);
   } catch {
-    fail("POSTS.json is not valid JSON");
-  }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    fail("POSTS.json must be a JSON object");
-  }
-  const posts = (data as { posts?: unknown }).posts;
-  if (!Array.isArray(posts)) {
-    fail('POSTS.json must carry a "posts" array');
-  }
-  if (posts.length < MIN_POSTS || posts.length > MAX_POSTS) {
-    fail(
-      `POSTS.json must list ${MIN_POSTS}-${MAX_POSTS} posts, found ${posts.length}`,
-    );
+    refuse("POSTS.json does not parse as JSON");
   }
 
-  const seenIds = new Set<string>();
-  const refs: PostRef[] = [];
-  for (const entry of posts) {
-    if (typeof entry !== "string") {
-      fail("every POSTS.json entry must be a string URL");
-    }
-    const match = STATUS_LINK.exec(entry);
-    if (match === null) {
-      fail(`not a canonical X status URL: ${entry}`);
-    }
-    const [, handle, statusId] = match;
-    if (handle.toLowerCase() !== ACCOUNT) {
-      fail(`post belongs to @${handle}, expected @${ACCOUNT}`);
-    }
-    if (seenIds.has(statusId)) {
-      fail(`duplicate status id in POSTS.json: ${statusId}`);
-    }
-    seenIds.add(statusId);
-    refs.push({ url: entry, handle, statusId });
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    refuse("POSTS.json should hold one JSON object");
   }
-  return refs;
+
+  const posts = (parsed as Record<string, unknown>).posts;
+  if (!Array.isArray(posts)) {
+    refuse('POSTS.json needs a "posts" array');
+  }
+  if (posts.length < FEWEST || posts.length > MOST) {
+    refuse(`expected ${FEWEST}-${MOST} posts, counted ${posts.length}`);
+  }
+
+  const checked: PostAddress[] = [];
+  const idsAlreadySeen = new Set<string>();
+
+  for (const item of posts) {
+    if (typeof item !== "string") {
+      refuse("each entry in POSTS.json must be a string address");
+    }
+    const parts = ADDRESS.exec(item);
+    if (parts === null) {
+      refuse(`not a plain X status address: ${item}`);
+    }
+    const handle = parts[1];
+    const id = parts[2];
+    if (handle.toLowerCase() !== HANDLE) {
+      refuse(`address belongs to @${handle}, this entry is @${HANDLE}`);
+    }
+    if (idsAlreadySeen.has(id)) {
+      refuse(`status id ${id} appears more than once`);
+    }
+    idsAlreadySeen.add(id);
+    checked.push({ address: item, handle, id });
+  }
+
+  return checked;
 }
 
-function main(): void {
+function run(): void {
   const botDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
   const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-  const sourcePath = join(botDir, "POSTS.json");
+  const source = join(botDir, "POSTS.json");
 
-  const raw = readFileSync(sourcePath, "utf8");
-  const refs = parsePostList(raw);
+  const originalText = readFileSync(source, "utf8");
+  const posts = readPostList(originalText);
 
-  // Mirror the file byte for byte, trailing newline included or not:
-  // the copy must never differ from what the repository hands in.
+  // Mirror first, report after. The copy keeps the original bytes,
+  // trailing newline or the lack of one included, so the output can
+  // be compared against the repository file with a plain diff.
   mkdirSync(outputDir, { recursive: true });
-  writeFileSync(join(outputDir, "POSTS.json"), raw, "utf8");
+  writeFileSync(join(outputDir, "POSTS.json"), originalText, "utf8");
 
-  const distinct = new Set(refs.map((ref) => ref.statusId)).size;
-  if (distinct !== refs.length) {
-    fail("POSTS.json status ids are not all distinct");
+  // The per-item loop already rejects a repeated id; this second
+  // count is a cheap belt over those braces before anything is
+  // reported as ready.
+  const uniqueIds = new Set(posts.map((post) => post.id)).size;
+  if (uniqueIds !== posts.length) {
+    refuse("the listed status ids are not all different");
   }
+
   console.log(
-    `boost-x ${EDITION}: ${refs.length} posts by @${ACCOUNT}, ${distinct} distinct`,
+    `boost-x ${EDITION}: ${posts.length} posts by @${HANDLE}, ${uniqueIds} distinct`,
   );
-  for (const ref of refs) {
-    console.log(`  ${ref.statusId} ${ref.url}`);
+  for (const post of posts) {
+    console.log(`  ${post.id} ${post.address}`);
   }
 }
 
-main();
+run();
